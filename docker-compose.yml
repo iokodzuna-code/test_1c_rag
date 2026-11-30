@@ -1,0 +1,187 @@
+services:
+  # ========================================
+  # Векторная база данных Qdrant
+  # ========================================
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant-1c
+    ports:
+      - "6333:6333"  # REST API
+      - "6334:6334"  # gRPC API
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
+    environment:
+      - QDRANT__CLUSTER__ENABLED=false
+      - QDRANT__SERVICE__GRPC_PORT=6334
+      # 🔹 Отключаем строгую проверку типа файловой системы (иначе NTFS ломает healthcheck)
+      - QDRANT__STORAGE__STRICT_FS_CHECKS=false
+    healthcheck:
+      disable: true
+    networks:
+      - mcp-network
+
+  # ========================================
+  # Сервис эмбеддингов
+  # ========================================
+  embedding-service:
+    build:
+      context: ./embeddings
+      dockerfile: Dockerfile
+    container_name: embedding-service
+    ports:
+      - "5000:5000"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      # GPU-настройки вынесены в docker-compose.gpu.yml (подключается start.sh / start.bat автоматически)
+      # Модель/бэкенд эмбеддингов: embeddings/config.json или переменные в файле .env
+      # (пустые значения игнорируются, см. embeddings/README.md)
+      - EMBEDDING_BACKEND=${EMBEDDING_BACKEND:-}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_EMBEDDING_DIMENSIONS=${OPENAI_EMBEDDING_DIMENSIONS:-}
+    volumes:
+      # Конфиг - read only
+      - ./embeddings/config.json:/app/config.json:ro
+      # Кэш моделей (чтобы не скачивать каждый раз)
+      - ./embeddings/models:/root/.cache/huggingface/hub
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # Первый запуск скачивает модель (~2 GB для multilingual-e5-large) - даём до 30 минут.
+      # Успешная проверка сразу помечает сервис здоровым, ожидание не увеличивается.
+      start_period: 1800s
+    restart: unless-stopped
+    networks:
+      - mcp-network
+
+  # ========================================
+  # Сервис загрузки данных (Streamlit UI)
+  # ========================================
+  loader:
+    build:
+      context: ./loader
+      dockerfile: Dockerfile
+    container_name: loader-1c
+    ports:
+      - "8501:8501"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - EMBEDDING_SERVICE_URL=http://embedding-service:5000
+      - COLLECTION_OBJECTS=1c_objects_meta
+      - COLLECTION_MODULES=1c_modules_full
+      - COLLECTION_CHUNKS=1c_code_chunks
+      - CHUNK_SIZE=1000
+      - MIN_LINES_FOR_CHUNKING=800
+      - ROW_BATCH_SIZE=100
+      - EMBEDDING_BATCH_SIZE=50
+    volumes:
+      - ./loader:/app
+      - ./data:/data
+    networks:
+      - mcp-network
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ========================================
+  # MCP RAG сервер
+  # ========================================
+  mcp-server:
+    build:
+      context: ./mcp
+      dockerfile: Dockerfile
+      args:
+        - BSL_VERSION=${BSL_VERSION:-0.29.0}
+    container_name: mcp-server-1c
+    ports:
+      - "9000:9000"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - EMBEDDING_SERVICE_URL=http://embedding-service:5000
+      - COLLECTION_OBJECTS=1c_objects_meta
+      - COLLECTION_MODULES=1c_modules_full
+      - COLLECTION_CHUNKS=1c_code_chunks
+      - COLLECTION_SYNTAX=1c_syntax_help
+      - SERVER_NAME=MCP 1C RAG Server v3.0
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=9000
+      - DEFAULT_SEARCH_LIMIT=5
+      - MAX_SEARCH_LIMIT=20
+      - MIN_SEARCH_LIMIT=1
+      - EMBEDDING_REQUEST_TIMEOUT=30
+      - HEALTH_CHECK_TIMEOUT=5
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./mcp:/app:ro
+      # Стандарты разработки для агента (инструмент get_dev_standards)
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      # Монтируем папку с 1С проектами (read-only)
+      # ВАЖНО: Измените путь на вашу рабочую папку с проектами 1С!
+      # Примеры:
+      #   - ./projects/1c:/workspaces:ro  # Относительный путь (рекомендуется)
+      #   - d:/Projects/1C:/workspaces:ro  # Windows абсолютный путь
+      #   - /home/user/projects/1c:/workspaces:ro  # Linux абсолютный путь
+      - ./projects/1c:/workspaces:ro  # Измените на свой путь!
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - mcp-network
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+
+  # ========================================
+  # Syntax Loader (загрузка синтаксиса 1С)
+  # ========================================
+  syntax-loader:
+    build:
+      context: ./syntax_loader
+    container_name: syntax-loader-1c
+    ports:
+      - "8502:8501"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - EMBEDDING_SERVICE_URL=http://embedding-service:5000
+      - COLLECTION_SYNTAX=1c_syntax_help
+      - BATCH_SIZE=100
+      - EMBEDDING_BATCH_SIZE=50
+    volumes:
+      - ./syntax_loader:/app
+      - ./data/syntax:/data/syntax
+    networks:
+      - mcp-network
+    depends_on:
+      - qdrant
+      - embedding-service
+    restart: unless-stopped
+
+networks:
+  mcp-network:
+    driver: bridge
+    name: mcp-1c-network
+
+volumes:
+  qdrant_storage:
+    driver: local
+  embedding_models:
+    driver: local

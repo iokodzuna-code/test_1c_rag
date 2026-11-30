@@ -1,0 +1,11 @@
+streamlit==1.28.0
+# streamlit 1.28 держит numpy<2; pyarrow 26 на импорте требует numpy>=2
+pyarrow>=14.0.1,<26
+qdrant-client
+requests==2.31.0
+python-dotenv==1.0.0
+beautifulsoup4==4.12.0
+lxml==4.9.3
+pychm
+html5lib
+

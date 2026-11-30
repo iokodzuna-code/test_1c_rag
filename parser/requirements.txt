@@ -1,0 +1,14 @@
+# Парсер конфигураций 1С - зависимости
+
+# Веб-интерфейс
+streamlit>=1.28.0
+
+# Стандартные библиотеки (уже в Python, но для явности)
+# pathlib
+# json
+# csv
+# xml.etree.ElementTree
+# re
+# shutil
+# typing
+

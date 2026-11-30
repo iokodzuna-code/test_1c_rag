@@ -1,0 +1,20 @@
+# GPU-оверлей для embedding-service (требуется NVIDIA GPU + NVIDIA Container Toolkit)
+#
+# Запуск с GPU:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+# start.sh / start.bat подключают этот файл автоматически, если найден nvidia-smi.
+# Без GPU сервис эмбеддингов работает на CPU (медленнее, но без доп. настроек).
+
+services:
+  embedding-service:
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - NVIDIA_VISIBLE_DEVICES=all
+      - PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:512
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

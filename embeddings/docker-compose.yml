@@ -1,0 +1,27 @@
+services:
+  embedding-service:
+    build: .
+    container_name: embedding-service
+    ports:
+      - "5000:5000"
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+    volumes:
+      # Конфиг — только для чтения
+      - ./config.json:/app/config.json:ro
+      # Кэш моделей HuggingFace
+      - ./models:/root/.cache/huggingface/hub
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - mcp-network
+
+networks:
+  mcp-network:
+    driver: bridge
