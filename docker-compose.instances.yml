@@ -1,0 +1,352 @@
+# Отдельный контейнер Qdrant + MCP + Loader на каждую конфигурацию.
+# Эмбеддинги и синтаксис-помощник общие.
+#
+# docker compose -f docker-compose.instances.yml up -d --build
+# С NVIDIA GPU добавьте: -f docker-compose.gpu.yml
+
+x-qdrant: &qdrant
+  image: qdrant/qdrant:latest
+  environment:
+    QDRANT__CLUSTER__ENABLED: "false"
+    QDRANT__SERVICE__GRPC_PORT: "6334"
+    QDRANT__STORAGE__STRICT_FS_CHECKS: "false"
+  healthcheck:
+    disable: true
+  restart: unless-stopped
+  networks:
+    - mcp-network
+
+x-mcp: &mcp
+  image: mcp-1c-rag:local
+  environment: &mcp-env
+    PYTHONPATH: /app
+    PYTHONUNBUFFERED: "1"
+    QDRANT_PORT: "6333"
+    EMBEDDING_SERVICE_URL: http://embedding-service:5000
+    COLLECTION_OBJECTS: 1c_objects_meta
+    COLLECTION_MODULES: 1c_modules_full
+    COLLECTION_CHUNKS: 1c_code_chunks
+    COLLECTION_SYNTAX: 1c_syntax_help
+    SERVER_HOST: 0.0.0.0
+    SERVER_PORT: "9000"
+    DEFAULT_SEARCH_LIMIT: "5"
+    MAX_SEARCH_LIMIT: "20"
+    MIN_SEARCH_LIMIT: "1"
+    EMBEDDING_REQUEST_TIMEOUT: "30"
+    HEALTH_CHECK_TIMEOUT: "5"
+    LOG_LEVEL: INFO
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+    interval: 30s
+    timeout: 10s
+    retries: 3
+    start_period: 20s
+  restart: unless-stopped
+  networks:
+    - mcp-network
+  depends_on:
+    embedding-service:
+      condition: service_healthy
+
+x-loader: &loader
+  image: loader-1c-rag:local
+  environment: &loader-env
+    PYTHONPATH: /app
+    PYTHONUNBUFFERED: "1"
+    QDRANT_PORT: "6333"
+    EMBEDDING_SERVICE_URL: http://embedding-service:5000
+    COLLECTION_OBJECTS: 1c_objects_meta
+    COLLECTION_MODULES: 1c_modules_full
+    COLLECTION_CHUNKS: 1c_code_chunks
+    CHUNK_SIZE: "1000"
+    MIN_LINES_FOR_CHUNKING: "800"
+    ROW_BATCH_SIZE: "100"
+    EMBEDDING_BATCH_SIZE: "50"
+  restart: unless-stopped
+  networks:
+    - mcp-network
+  depends_on:
+    embedding-service:
+      condition: service_healthy
+
+services:
+  embedding-service:
+    build:
+      context: ./embeddings
+      dockerfile: Dockerfile
+    image: embedding-service:local
+    container_name: embedding-service
+    ports:
+      - "5000:5000"
+    environment:
+      PYTHONPATH: /app
+      PYTHONUNBUFFERED: "1"
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_EMBEDDING_DIMENSIONS: ${OPENAI_EMBEDDING_DIMENSIONS:-}
+    volumes:
+      - ./embeddings/config.json:/app/config.json:ro
+      - ./embeddings/models:/root/.cache/huggingface/hub
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 1800s
+    restart: unless-stopped
+    networks:
+      - mcp-network
+
+  syntax-loader:
+    build:
+      context: ./syntax_loader
+    image: syntax-loader:local
+    container_name: syntax-loader-1c
+    ports:
+      - "8502:8501"
+    environment:
+      PYTHONPATH: /app
+      PYTHONUNBUFFERED: "1"
+      QDRANT_HOST: qdrant-buh
+      QDRANT_PORT: "6333"
+      EMBEDDING_SERVICE_URL: http://embedding-service:5000
+      COLLECTION_SYNTAX: 1c_syntax_help
+      BATCH_SIZE: "100"
+      EMBEDDING_BATCH_SIZE: "50"
+    volumes:
+      - ./syntax_loader:/app
+      - ./data/syntax:/data/syntax
+    networks:
+      - mcp-network
+    depends_on:
+      - qdrant-buh
+      - embedding-service
+    restart: unless-stopped
+
+  qdrant-buh:
+    <<: *qdrant
+    container_name: qdrant-buh
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - ./instances/buh/qdrant:/qdrant/storage
+
+  qdrant-zup:
+    <<: *qdrant
+    container_name: qdrant-zup
+    ports:
+      - "6433:6333"
+      - "6434:6334"
+    volumes:
+      - ./instances/zup/qdrant:/qdrant/storage
+
+  qdrant-ut:
+    <<: *qdrant
+    container_name: qdrant-ut
+    ports:
+      - "6533:6333"
+      - "6534:6334"
+    volumes:
+      - ./instances/ut/qdrant:/qdrant/storage
+
+  qdrant-unf:
+    <<: *qdrant
+    container_name: qdrant-unf
+    ports:
+      - "6633:6333"
+      - "6634:6334"
+    volumes:
+      - ./instances/unf/qdrant:/qdrant/storage
+
+  qdrant-rozn:
+    <<: *qdrant
+    container_name: qdrant-rozn
+    ports:
+      - "6733:6333"
+      - "6734:6334"
+    volumes:
+      - ./instances/rozn/qdrant:/qdrant/storage
+
+  mcp-buh:
+    <<: *mcp
+    build:
+      context: ./mcp
+      dockerfile: Dockerfile
+      args:
+        BSL_VERSION: ${BSL_VERSION:-0.29.0}
+    container_name: mcp-buh
+    ports:
+      - "9000:9000"
+    environment:
+      <<: *mcp-env
+      QDRANT_HOST: qdrant-buh
+      SERVER_NAME: MCP 1C RAG Бухгалтерия предприятия
+    volumes: &mcp-vols
+      - ./mcp:/app:ro
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      - C:/ii_project_local/buh/BaseXML:/workspaces:ro
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+      qdrant-buh:
+        condition: service_started
+
+  mcp-zup:
+    <<: *mcp
+    pull_policy: never
+    container_name: mcp-zup
+    ports:
+      - "9001:9000"
+    environment:
+      <<: *mcp-env
+      QDRANT_HOST: qdrant-zup
+      SERVER_NAME: MCP 1C RAG Зарплата и управление персоналом
+    volumes:
+      - ./mcp:/app:ro
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      - C:/ii_project_local/zup/BaseXML:/workspaces:ro
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+      qdrant-zup:
+        condition: service_started
+
+  mcp-ut:
+    <<: *mcp
+    pull_policy: never
+    container_name: mcp-ut
+    ports:
+      - "9002:9000"
+    environment:
+      <<: *mcp-env
+      QDRANT_HOST: qdrant-ut
+      SERVER_NAME: MCP 1C RAG Управление торговлей
+    volumes:
+      - ./mcp:/app:ro
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      - C:/ii_project_local/ut/BaseXML:/workspaces:ro
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+      qdrant-ut:
+        condition: service_started
+
+  mcp-unf:
+    <<: *mcp
+    pull_policy: never
+    container_name: mcp-unf
+    ports:
+      - "9003:9000"
+    environment:
+      <<: *mcp-env
+      QDRANT_HOST: qdrant-unf
+      SERVER_NAME: MCP 1C RAG Управление нашей фирмой
+    volumes:
+      - ./mcp:/app:ro
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      - C:/ii_project_local/unf/BaseXML:/workspaces:ro
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+      qdrant-unf:
+        condition: service_started
+
+  mcp-rozn:
+    <<: *mcp
+    pull_policy: never
+    container_name: mcp-rozn
+    ports:
+      - "9004:9000"
+    environment:
+      <<: *mcp-env
+      QDRANT_HOST: qdrant-rozn
+      SERVER_NAME: MCP 1C RAG Розница
+    volumes:
+      - ./mcp:/app:ro
+      - ./1C_DEVELOPMENT_RULES.md:/docs/1C_DEVELOPMENT_RULES.md:ro
+      - ./standards:/standards:ro
+      - C:/ii_project_local/rozn/BaseXML:/workspaces:ro
+    depends_on:
+      embedding-service:
+        condition: service_healthy
+      qdrant-rozn:
+        condition: service_started
+
+  loader-buh:
+    <<: *loader
+    build:
+      context: ./loader
+      dockerfile: Dockerfile
+    container_name: loader-buh
+    ports:
+      - "8501:8501"
+    environment:
+      <<: *loader-env
+      QDRANT_HOST: qdrant-buh
+    volumes: &loader-vols
+      - ./loader:/app
+      - ./instances/buh:/data
+
+  loader-zup:
+    <<: *loader
+    pull_policy: never
+    container_name: loader-zup
+    ports:
+      - "8511:8501"
+    environment:
+      <<: *loader-env
+      QDRANT_HOST: qdrant-zup
+    volumes:
+      - ./loader:/app
+      - ./instances/zup:/data
+
+  loader-ut:
+    <<: *loader
+    pull_policy: never
+    container_name: loader-ut
+    ports:
+      - "8521:8501"
+    environment:
+      <<: *loader-env
+      QDRANT_HOST: qdrant-ut
+    volumes:
+      - ./loader:/app
+      - ./instances/ut:/data
+
+  loader-unf:
+    <<: *loader
+    pull_policy: never
+    container_name: loader-unf
+    ports:
+      - "8531:8501"
+    environment:
+      <<: *loader-env
+      QDRANT_HOST: qdrant-unf
+    volumes:
+      - ./loader:/app
+      - ./instances/unf:/data
+
+  loader-rozn:
+    <<: *loader
+    pull_policy: never
+    container_name: loader-rozn
+    ports:
+      - "8541:8501"
+    environment:
+      <<: *loader-env
+      QDRANT_HOST: qdrant-rozn
+    volumes:
+      - ./loader:/app
+      - ./instances/rozn:/data
+
+networks:
+  mcp-network:
+    driver: bridge
+    name: mcp-1c-network

@@ -133,6 +133,7 @@ secrets.json
 embeddings/models/
 qdrant_storage/
 loader/temp_extracted/
+instances/
 
 
 # 1C specific - игнорируем содержимое, но сохраняем структуру папок
